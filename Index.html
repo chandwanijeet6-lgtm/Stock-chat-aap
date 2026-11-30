@@ -1,0 +1,223 @@
+<!DOCTYPE html>
+<html lang="hi">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+    <title>ProChart AI - Custom Intraday Setup</title>
+    <script src="https://unpkg.com/lightweight-charts@4.1.1/dist/lightweight-charts.standalone.production.js"></script>
+    <style>
+        * { box-sizing: border-box; margin: 0; padding: 0; font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif; }
+        body { background-color: #0b0e14; color: #e1e3e6; overflow: hidden; display: flex; flex-direction: column; height: 100vh; }
+        
+        /* Top Header */
+        .header {
+            display: flex; justify-content: space-between; align-items: center;
+            padding: 10px 14px; background: #131722; border-bottom: 1px solid #2a2e39;
+        }
+        .symbol-box { display: flex; align-items: center; gap: 8px; }
+        .symbol-title { font-weight: 700; font-size: 16px; color: #fff; }
+        .timeframe-badge { background: #2962ff; color: #fff; padding: 2px 6px; border-radius: 4px; font-size: 11px; font-weight: 600; }
+        
+        /* Live Signal Pill */
+        .signal-box { display: flex; align-items: center; gap: 8px; }
+        .signal-badge {
+            padding: 5px 12px; border-radius: 6px; font-weight: 800; font-size: 13px; letter-spacing: 0.5px;
+            text-transform: uppercase; transition: all 0.3s ease;
+        }
+        .sig-buy { background: rgba(38, 166, 154, 0.2); color: #26a69a; border: 1px solid #26a69a; }
+        .sig-sell { background: rgba(239, 83, 80, 0.2); color: #ef5350; border: 1px solid #ef5350; }
+        .sig-wait { background: rgba(255, 193, 7, 0.15); color: #ffc107; border: 1px solid #ffc107; }
+
+        /* Indicator Info Strip */
+        .info-strip {
+            display: flex; justify-content: space-between; padding: 6px 14px;
+            background: #161a25; border-bottom: 1px solid #2a2e39; font-size: 11px; color: #848e9c;
+        }
+        .info-item span { font-weight: 600; color: #d1d4dc; }
+        .ema9-txt { color: #2962ff !important; }
+        .ema21-txt { color: #ff9800 !important; }
+
+        /* Chart Container */
+        #chart-container { flex: 1; width: 100%; position: relative; }
+
+        /* Bottom Controls */
+        .controls {
+            display: flex; justify-content: space-around; align-items: center;
+            padding: 10px; background: #131722; border-top: 1px solid #2a2e39;
+        }
+        button {
+            background: #2a2e39; color: #fff; border: none; padding: 8px 14px;
+            border-radius: 6px; font-size: 12px; font-weight: 600; cursor: pointer;
+        }
+        button:active { background: #363a45; }
+        button.primary { background: #2962ff; }
+    </style>
+</head>
+<body>
+
+    <div class="header">
+        <div class="symbol-box">
+            <span class="symbol-title">NIFTY 50 (SIM)</span>
+            <span class="timeframe-badge">15m</span>
+        </div>
+        <div class="signal-box">
+            <div id="signal-display" class="signal-badge sig-wait">WAIT</div>
+        </div>
+    </div>
+
+    <div class="info-strip">
+        <div class="info-item">EMA 9: <span id="val-ema9" class="ema9-txt">--</span></div>
+        <div class="info-item">EMA 21: <span id="val-ema21" class="ema21-txt">--</span></div>
+        <div class="info-item">RSI (14): <span id="val-rsi">--</span></div>
+        <div class="info-item">ORB: <span id="val-orb">--</span></div>
+    </div>
+
+    <div id="chart-container"></div>
+
+    <div class="controls">
+        <button onclick="simulateNextCandle()" class="primary">+ Next 15m Candle</button>
+        <button onclick="resetChart()">Reset Data</button>
+    </div>
+
+    <script>
+        const container = document.getElementById('chart-container');
+        const chart = LightweightCharts.createChart(container, {
+            layout: { background: { type: 'solid', color: '#0b0e14' }, textColor: '#d1d4dc' },
+            grid: { vertLines: { color: '#1f2937' }, horzLines: { color: '#1f2937' } },
+            crosshair: { mode: LightweightCharts.CrosshairMode.Normal },
+            rightPriceScale: { borderColor: '#2a2e39' },
+            timeScale: { borderColor: '#2a2e39', timeVisible: true, secondsVisible: false },
+        });
+
+        const candleSeries = chart.addCandlestickSeries({
+            upColor: '#26a69a', downColor: '#ef5350', borderVisible: false,
+            wickUpColor: '#26a69a', wickDownColor: '#ef5350',
+        });
+
+        const ema9Series = chart.addLineSeries({ color: '#2962ff', lineWidth: 2, title: 'EMA 9' });
+        const ema21Series = chart.addLineSeries({ color: '#ff9800', lineWidth: 2, title: 'EMA 21' });
+        const orbHighLine = chart.addLineSeries({ color: 'rgba(38, 166, 154, 0.6)', lineWidth: 1, lineStyle: 2, title: 'ORB High' });
+        const orbLowLine = chart.addLineSeries({ color: 'rgba(239, 83, 80, 0.6)', lineWidth: 1, lineStyle: 2, title: 'ORB Low' });
+
+        let candles = [];
+        let orbHigh = 0, orbLow = 0;
+
+        // Calculate EMA
+        function calculateEMA(data, period) {
+            const k = 2 / (period + 1);
+            let emaData = [];
+            let ema = data[0].close;
+            for (let i = 0; i < data.length; i++) {
+                ema = data[i].close * k + ema * (1 - k);
+                emaData.push({ time: data[i].time, value: parseFloat(ema.toFixed(2)) });
+            }
+            return emaData;
+        }
+
+        // Calculate RSI (14)
+        function calculateRSI(data, period = 14) {
+            if (data.length <= period) return 50;
+            let gains = 0, losses = 0;
+            for (let i = data.length - period; i < data.length; i++) {
+                let diff = data[i].close - data[i - 1].close;
+                if (diff >= 0) gains += diff;
+                else losses -= diff;
+            }
+            if (losses === 0) return 100;
+            let rs = (gains / period) / (losses / period);
+            return parseFloat((100 - (100 / (1 + rs))).toFixed(1));
+        }
+
+        // Fake Candle Noise Filter (Body must be >= 40% of total wick-to-wick range)
+        function isCleanCandle(c) {
+            const totalRange = c.high - c.low;
+            if (totalRange === 0) return false;
+            const body = Math.abs(c.close - c.open);
+            return (body / totalRange) >= 0.40;
+        }
+
+        // Unified Custom Strategy Engine
+        function updateIndicatorsAndSignals() {
+            if (candles.length === 0) return;
+
+            const ema9 = calculateEMA(candles, 9);
+            const ema21 = calculateEMA(candles, 21);
+            ema9Series.setData(ema9);
+            ema21Series.setData(ema21);
+
+            // First candle sets 15m Opening Range Breakout (ORB)
+            orbHigh = candles[0].high;
+            orbLow = candles[0].low;
+            orbHighLine.setData(candles.map(c => ({ time: c.time, value: orbHigh })));
+            orbLowLine.setData(candles.map(c => ({ time: c.time, value: orbLow })));
+
+            const lastCandle = candles[candles.length - 1];
+            const lastEma9 = ema9[ema9.length - 1].value;
+            const lastEma21 = ema21[ema21.length - 1].value;
+            const rsi = calculateRSI(candles, 14);
+            const clean = isCleanCandle(lastCandle);
+
+            // Update Top Info Strip
+            document.getElementById('val-ema9').innerText = lastEma9;
+            document.getElementById('val-ema21').innerText = lastEma21;
+            document.getElementById('val-rsi').innerText = rsi;
+            document.getElementById('val-orb').innerText = `${orbLow} - ${orbHigh}`;
+
+            // Signal Decision Logic: ORB Breakout + EMA 9/21 Trend + RSI Filter + Clean Candle
+            const sigEl = document.getElementById('signal-display');
+            if (lastCandle.close > orbHigh && lastEma9 > lastEma21 && rsi > 55 && rsi < 75 && clean) {
+                sigEl.innerText = 'BUY SIGNAL';
+                sigEl.className = 'signal-badge sig-buy';
+            } else if (lastCandle.close < orbLow && lastEma9 < lastEma21 && rsi < 45 && rsi > 25 && clean) {
+                sigEl.innerText = 'SELL SIGNAL';
+                sigEl.className = 'signal-badge sig-sell';
+            } else {
+                sigEl.innerText = clean ? 'WAIT (NO SETUP)' : 'WAIT (NOISE/WICK)';
+                sigEl.className = 'signal-badge sig-wait';
+            }
+        }
+
+        function generateInitialData() {
+            candles = [];
+            let baseTime = Math.floor(new Date('2026-11-30T09:15:00+05:30').getTime() / 1000);
+            let price = 24250;
+            for (let i = 0; i < 20; i++) {
+                let open = price;
+                let change = (Math.random() - 0.48) * 35;
+                let close = parseFloat((open + change).toFixed(2));
+                let high = parseFloat((Math.max(open, close) + Math.random() * 12).toFixed(2));
+                let low = parseFloat((Math.min(open, close) - Math.random() * 12).toFixed(2));
+                candles.push({ time: baseTime + (i * 900), open, high, low, close });
+                price = close;
+            }
+            candleSeries.setData(candles);
+            updateIndicatorsAndSignals();
+            chart.timeScale().fitContent();
+        }
+
+        function simulateNextCandle() {
+            const last = candles[candles.length - 1];
+            const open = last.close;
+            const change = (Math.random() - 0.45) * 45;
+            const close = parseFloat((open + change).toFixed(2));
+            const high = parseFloat((Math.max(open, close) + Math.random() * 10).toFixed(2));
+            const low = parseFloat((Math.min(open, close) - Math.random() * 10).toFixed(2));
+            
+            const nextCandle = { time: last.time + 900, open, high, low, close };
+            candles.push(nextCandle);
+            candleSeries.update(nextCandle);
+            updateIndicatorsAndSignals();
+        }
+
+        function resetChart() {
+            generateInitialData();
+        }
+
+        window.addEventListener('resize', () => {
+            chart.applyOptions({ width: container.clientWidth, height: container.clientHeight });
+        });
+
+        generateInitialData();
+    </script>
+</body>
+</html>
